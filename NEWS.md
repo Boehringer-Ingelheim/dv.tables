@@ -1,3 +1,8 @@
+# dv.tables 0.6.1-9003
+
+* `mod_summary_table`:
+  * Messages from caught warnings/errors are shown in an info icon tooltip next to the affected value.
+
 # dv.tables 0.6.1-9002
 
 * `mod_hierarchical_count_table`:
