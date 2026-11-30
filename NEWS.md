@@ -1,8 +1,7 @@
 # dv.tables 0.6.1-9003
 
 * `mod_summary_table`:
-  * Handle warnings/errors from statistics functions, e.g. confidence intervals from `stats::t.test` and
-    `stats::wilcox.test` when all values are the same.
+  * Messages from caught warnings/errors are shown in an info icon tooltip next to the affected value.
 
 # dv.tables 0.6.1-9002
 

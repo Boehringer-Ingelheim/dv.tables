@@ -336,14 +336,17 @@ local({
   )
 
   test_that(vdoc[["add_spec"]](
-    "errors and warnings from stats functions return NaN values",
-    c(specs$summary_table$stats_func_err)
+    "errors and warnings from stats functions return NaN values along with error/warning message",
+    c(specs$summary_table$stats_func_err_val,
+      specs$summary_table$stats_func_err_msg)
   ), {
     expect_equal(results[[1]][["mean"]], 25)
     expect_equal(results[[1]][["meanci.1"]], NaN)
     expect_equal(results[[1]][["meanci.2"]], NaN)
+    expect_match(results[[1]][["meanci.message"]], "^Error:")
     expect_equal(results[[1]][["medianci.1"]], NaN)
     expect_equal(results[[1]][["medianci.2"]], NaN)
+    expect_match(results[[1]][["medianci.message"]], "^Warning:")
   })
 })
 
