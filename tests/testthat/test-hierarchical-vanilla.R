@@ -49,7 +49,7 @@ test_that("Reimplementation of basic hierarchical count table matches original b
  
   # drop redundant combinations of parameters
   keep_combination <- (parameters[["remove_rows_under_min_percent"]] == TRUE) # keep all `remove_rows... == TRUE`
-  keep_combination[[match(FALSE, remove_rows_mask)]] <- TRUE # keep a single `remove_rows... == FALSE` entry
+  keep_combination[[match(FALSE, keep_combination)]] <- TRUE # keep a single `remove_rows... == FALSE` entry
   parameters <- parameters[keep_combination,] # filter out all but one `remove_rows... = FALSE`
   
   for(i_row in seq_len(nrow(parameters))){
