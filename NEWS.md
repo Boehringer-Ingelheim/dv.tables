@@ -1,3 +1,8 @@
+# dv.tables 0.6.1-9004
+
+* `mod_hierarchical_count_table`:
+  * Faster basic table computation.
+
 # dv.tables 0.6.1-9003
 
 * `mod_summary_table`:

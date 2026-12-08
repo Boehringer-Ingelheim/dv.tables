@@ -912,6 +912,7 @@ compute_events_table_vanilla <- function(
     return(do.call(order, sort_list))
   })
   hierarchy_events <- hierarchy_events[sort_indices, ]
+  row.names(hierarchy_events) <- NULL # information about the original order of rows is unimportant, so we drop it
   
   lvl <- length(hierarchy) - as.integer(rowSums(hierarchy_events[hierarchy] == EC$VAL$SPECIAL_CHAR))
   
