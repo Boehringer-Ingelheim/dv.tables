@@ -2,7 +2,7 @@ test_that("Reimplementation of basic hierarchical count table matches original b
   vdoc[["add_spec"]](c(specs$hierarchical_count_table$event_count)), {
   # NOTE: This test ignores the "event group" and the "time at risk" table variants
 
-  drop_accidental_hierarchical_count_table_format_details <- function(t){
+  drop_accidental_hierarchical_count_table_format_details <- function(t) {
     # Main output table doesn't have to be a tibble
     t[["df"]] <- as.data.frame(t[["df"]])
     # Denominator table can be a plain data.frame too
@@ -32,8 +32,8 @@ test_that("Reimplementation of basic hierarchical count table matches original b
   subjid_var <- "subj"
 
   # variable parameters 
-  hierarchy_choices <- list( c("lvl1"),  c("lvl2"),  c("lvl1", "lvl2"), c("lvl2", "lvl1") )
-  group_var_choices <- list( c("group1"), c("group2"), c("group1", "group2"), c("group2", "group1") )
+  hierarchy_choices <- list(c("lvl1"),  c("lvl2"),  c("lvl1", "lvl2"), c("lvl2", "lvl1"))
+  group_var_choices <- list(c("group1"), c("group2"), c("group1", "group2"), c("group2", "group1"))
   total_choices <- list(FALSE, TRUE)
   min_percent_choices <- list(0, 25, 50, 100)
   remove_rows_under_min_percent_choices <- list(FALSE, TRUE)
@@ -50,9 +50,9 @@ test_that("Reimplementation of basic hierarchical count table matches original b
   # drop redundant combinations of parameters
   keep_combination <- (parameters[["remove_rows_under_min_percent"]] == TRUE) # keep all `remove_rows... == TRUE`
   keep_combination[[match(FALSE, keep_combination)]] <- TRUE # keep a single `remove_rows... == FALSE` entry
-  parameters <- parameters[keep_combination,] # filter out all but one `remove_rows... = FALSE`
+  parameters <- parameters[keep_combination, ] # filter out all but one `remove_rows... = FALSE`
   
-  for(i_row in seq_len(nrow(parameters))){
+  for (i_row in seq_len(nrow(parameters))){
     hierarchy <- parameters[["hierarchy"]][[i_row]]
     group_vars <- parameters[["group_vars"]][[i_row]]
     total <- parameters[["total"]][[i_row]]
