@@ -79,7 +79,8 @@ EC <- poc(
     EVT_TOTAL = "__EVT_TOTAL__"
   ),
   CONST = poc(
-    MAX_HIERARCHY = 4
+    MAX_HIERARCHY = 4,
+    INCLUDE_EMPTY_ROWS_IN_OUTPUT = TRUE
   )
 )
 
@@ -588,6 +589,350 @@ compute_events_table <- function(event_df,
   )
 
   res
+} 
+
+compute_events_table_kind <- function(event_group_var, compute_risk) {
+  # TODO: any piece of code that depends on `table_kind` is a candidate for review 
+  res <- "vanilla"
+  if (length(event_group_var) > 0) res <- "event group"
+  if (isTRUE(compute_risk)) res <- "time at risk"
+  return(res)
+}
+
+compute_events_table_metadata_for_all_table_kinds <- function(
+    event_df,
+    pop_df,
+    subjid_var,
+    hierarchy, 
+    group_vars, 
+    pop_flag_vars,
+    event_group_var,
+    worst_event_group_vars,
+    total,
+    event_group_total_val,
+    compute_risk,
+    min_percent
+) {
+  # Get variable names that will have a total column displayed in the table.
+  # Currently this is limited to the last group variable (excluding flag group).
+  total_vars <- character(0)
+  if (isTRUE(total)) total_vars <- tail(setdiff(group_vars, ".pop_group"), n = 1)
+  
+  event_group_vals <- character(0)
+  worst_event_group <- FALSE
+  
+  table_kind <- compute_events_table_kind(event_group_var, compute_risk)
+  
+  if (table_kind == "event group") {
+    worst_event_group <- (event_group_var %in% worst_event_group_vars)
+    
+    event_group_var_levels <- levels(add_na_factor_level(event_df[[event_group_var]]))
+    event_group_vals <- event_group_var_levels
+    if (worst_event_group) event_group_vals <- c(event_group_total_val, event_group_vals) # worst event group on 1st col
+    else event_group_vals <- c(event_group_vals, event_group_total_val)
+    
+    # Include event group variable if it has an associated total value
+    if (length(event_group_total_val)) total_vars <- c(total_vars, event_group_var)
+  }
+
+  table_type <- "frequency"
+  if (compute_risk) table_type <- "time_at_risk"
+
+  # DENOMINATOR DATAFRAME ----
+  denom_df <- local({
+    checkmate::assert(length(group_vars) > 0)
+    
+    tabulate_multi_column <- function(df, group_vars) {
+      fun <- stats::setNames(list(sum), EC$VAL$TOTAL)
+      tab <- do.call(table, c(df[group_vars], useNA = "ifany"))
+      
+      # match original "<NA>" formatting
+      for (i in seq_along(dimnames(tab))) {
+        dimnames(tab)[[i]][is.na(dimnames(tab)[[i]])] <- "<NA>"
+      }
+      
+      multi_column_tabulation <- addmargins(tab, FUN = fun, quiet = TRUE)
+      res <- as.data.frame(multi_column_tabulation, responseName = ".N")
+      res[[".lookup"]] <- do.call(paste, c(res[group_vars], sep = EC$VAL$SPECIAL_CHAR))
+      return(res)
+    }
+    
+    res <- tabulate_multi_column(pop_df, group_vars)
+    
+    if (anyDuplicated(pop_df[[subjid_var]])) {
+      checkmate::assert(".pop_group" %in% group_vars)
+      # __TOTAL__ counts are potentially off; so we patch them with a table that excludes population flags
+      
+      group_vars_wo_flags <- setdiff(group_vars, ".pop_group")
+      if (length(group_vars_wo_flags)) {
+        unique_pop <- unique(pop_df[, c(subjid_var, group_vars_wo_flags)])
+        res_unique <- tabulate_multi_column(unique_pop, group_vars_wo_flags)
+        
+        res_unique_lookup <- paste0(EC$VAL$TOTAL, EC$VAL$SPECIAL_CHAR, res_unique[[".lookup"]])
+        pop_flags_below <- (".pop_group" == group_vars[[length(group_vars)]])
+        if (pop_flags_below) res_unique_lookup <- paste0(res_unique[[".lookup"]], EC$VAL$SPECIAL_CHAR, EC$VAL$TOTAL)
+        
+        total_row_indices <- match(res_unique_lookup, res[[".lookup"]])
+        res[[".N"]][total_row_indices] <- res_unique[[".N"]]
+      } else {
+        res[[".N"]][res[[".lookup"]] == EC$VAL$TOTAL] <- length(levels(pop_df[[subjid_var]]))
+      }
+    }
+    
+    # match target column order and types
+    res[[".N"]] <- as.integer(res[[".N"]])
+    res <- res[, c(".N", group_vars, ".lookup")]
+     
+    return(res)
+  })
+
+  res <- list(
+    hierarchy = hierarchy,
+    group_vars = group_vars,
+    pop_flag_vars = pop_flag_vars,
+    event_group_var = event_group_var,
+    event_group_vals = event_group_vals,
+    worst_event_group = worst_event_group,
+    total_vars = total_vars,
+    total_group_val = "Total",
+    event_group_total_val = event_group_total_val,
+    denom_df = denom_df,
+    table_type = table_type,
+    any_event_text = "Participants with any event",
+    warning_message = NULL,
+    min_percent = min_percent,
+    rank_col = paste0(EC$VAL$SPECIAL_CHAR, "rank")
+  )
+  return(res)
+}
+
+compute_events_table_vanilla <- function(
+    event_df,
+    pop_df,
+    subjid_var,
+    hierarchy, 
+    group_vars, 
+    total,
+    min_percent,
+    remove_rows_under_min_percent
+    ) {
+  group_var_levels_df <- local({
+    group_var_count <- length(group_vars)
+   
+    group_var_levels <- list()
+    for (i in seq_along(group_vars)){
+      lev <- levels(addNA(pop_df[[group_vars[[i]]]], ifany = TRUE))
+      lev[is.na(lev)] <- "<NA>"
+      group_var_levels[[i]] <- lev
+    }
+    
+    group_var_without_pop_group_count <- length(setdiff(group_vars, ".pop_group"))
+    if (isTRUE(total) && group_var_without_pop_group_count) { # smuggle total into last group_var
+      extend_level_idx <- group_var_count
+      if (extend_level_idx > 1 && group_vars[[extend_level_idx]] == ".pop_group") { # pop flags after groups
+        extend_level_idx <- extend_level_idx - 1
+      }
+      
+      if (length(group_var_levels[[extend_level_idx]]) == 1) {
+        # TODO: Propose to drop this unnecessary column?
+      }
+      
+      if (extend_level_idx > 0) {
+        group_var_levels[[extend_level_idx]] <- c(group_var_levels[[extend_level_idx]], EC$VAL$TOTAL)
+      }
+    }
+    
+    res <- rev(expand.grid(rev(group_var_levels)))
+    names(res) <- group_vars
+    return(res)
+  })
+  
+  whole_event_df <- event_df
+  
+  # The `pop_df` we receive is prefiltered to include only participants with positive population flags
+  # We can drop events for all other participants from `event_df` too
+  event_df <- local({
+    participants_in_pop_df <- unique(pop_df[[subjid_var]])
+    events_for_participants_in_pop_df_mask <- (event_df[[subjid_var]] %in% participants_in_pop_df)
+    event_df <- event_df[events_for_participants_in_pop_df_mask, ]
+  })
+ 
+  # Insert an extra level to allow representing total and subtotal rows
+  for (col in hierarchy) levels(event_df[[col]]) <- c(levels(event_df[[col]]), EC$VAL$SPECIAL_CHAR)
+  
+  collect_hierarchy_events_under <- function(subjid_var, filtered_df, whole_df, hierarchy, depth) {
+    hierarchy_taken <- utils::head(hierarchy, depth)
+    hierarchy_not_taken <- utils::tail(hierarchy, length(hierarchy) - depth)
+    
+    subjects <- stats::setNames(
+      list(as.character(event_df[[subjid_var]])),
+      subjid_var
+    )
+    
+    res <- stats::aggregate(
+      x = subjects, by = filtered_df[hierarchy_taken], 
+      FUN = function(v) sort(as.character(unique(v))), 
+      simplify = FALSE, drop = TRUE
+    )
+    
+    # Rows guaranteed to have no subjects
+    if (EC$CONST$INCLUDE_EMPTY_ROWS_IN_OUTPUT && (isFALSE(remove_rows_under_min_percent) || min_percent == 0)) {
+      known_combinations <- unique(whole_df[, hierarchy_taken, drop = FALSE])
+      res <- merge(known_combinations, res, by = hierarchy_taken, all.x = TRUE)
+      na_mask <- is.na(res[[subjid_var]])
+      res[[subjid_var]][na_mask] <- list(NULL)
+    }
+    
+    res[hierarchy_not_taken] <- EC$VAL$SPECIAL_CHAR
+    
+    return(res)
+  }
+  
+  hierarchy_events_by_depth <- vector(mode = "list", length = length(hierarchy) + 1)
+  for (depth in 0:length(hierarchy)){
+    hierarchy_events_by_depth[[depth + 1]] <- collect_hierarchy_events_under(
+      subjid_var, filtered_df = event_df, whole_df = whole_event_df, hierarchy, depth
+    )
+  }
+  
+  hierarchy_events <- do.call(rbind, hierarchy_events_by_depth)
+  # `hierarchy_events` is now a table of length(hierarchy) + 1 columns, with a vector of subjects per event:
+  #                     AEBODSYS               AEDECOD                   USUBJID
+  # 1 GASTROINTESTINAL DISORDERS  ABDOMINAL DISCOMFORT               01-704-1065
+  # 2 GASTROINTESTINAL DISORDERS        ABDOMINAL PAIN  01-713-1209, 01-716-1311
+  # ...
+  #
+  # Below we add the "Group by" columns
+  
+  add_groups <- function(events, levels, pop) { # TODO: Benchmark; move outside; test
+    res <- events
+    level_combinations_s <- do.call(paste, c(levels, sep = EC$VAL$SPECIAL_CHAR))
+    column_index_preceding_level_combination_columns <- ncol(res)
+
+    em_dash <- "\u2014"
+    # new column for each level combination
+    default_count_s <- "0" 
+    if (min_percent > 0) default_count_s <- em_dash
+    empty_col <- list(list(count = default_count_s, subjid = character(0))) 
+    for (level_comb in level_combinations_s) res[[level_comb]] <- empty_col
+    
+    group_cols <- names(levels)
+    sorted_subject_ids <- as.character(pop[[subjid_var]])
+    x <- setNames(list(sorted_subject_ids), subjid_var)
+    
+    subjects_per_combination <- aggregate(
+      x = x,
+      by = pop[group_cols],
+      FUN = list,
+      drop = FALSE # TODO: wasteful?
+    )
+   
+    if (length(group_cols) == 1) {
+      total_row <- data.frame(EC$VAL$TOTAL)
+      names(total_row) <- group_cols
+      total_row[[subjid_var]] <- list(sorted_subject_ids)
+      subjects_per_combination <- rbind(subjects_per_combination, total_row)
+    } else {
+      stopifnot(length(group_cols) > 1)
+      
+      column_index_for_total <- length(group_cols)
+      if (group_cols[[column_index_for_total]] == ".pop_group") {
+        column_index_for_total <- column_index_for_total - 1
+      }
+      
+      partial_totals <- aggregate(
+        x = x,
+        by = pop[group_cols[-column_index_for_total]],
+        FUN = list,
+        drop = FALSE
+      )
+      
+      partial_totals[[group_cols[column_index_for_total]]] <- EC$VAL$TOTAL
+      partial_totals <- partial_totals[c(group_cols, subjid_var)]
+      
+      subjects_per_combination <- rbind(subjects_per_combination, partial_totals)
+    }
+    
+    levels_merged <- merge(x = levels, y = subjects_per_combination, by = group_cols, all.x = TRUE, sort = FALSE)
+    levels_merged_subject_ids <- levels_merged[[subjid_var]]
+    subject_ids_per_event_row <- events[[subjid_var]]
+    
+    keep_row_mask <- rep(FALSE, nrow(res))
+    for (i_row in seq_len(nrow(events))){
+      subjects_allowed_on_this_row <- subject_ids_per_event_row[[i_row]]
+      if (length(subjects_allowed_on_this_row) == 0) next
+    
+      keep_row <- FALSE
+      
+      for (i_col in seq_along(level_combinations_s)){
+        col_cand <- levels_merged_subject_ids[[i_col]] # column candidates
+        chosen <- col_cand[match(col_cand, subjects_allowed_on_this_row, 0L) > 0L] # cheaper than `intersect(col, allowed)`
+        chosen_count <- length(chosen)
+        if (chosen_count) {
+          percent <- 100 * chosen_count / length(col_cand)
+          count_s <- em_dash
+          if (percent >= min_percent) {
+            count_s <- sprintf("%d ( %.2f %%)", chosen_count, percent)
+            keep_row <- TRUE
+          }
+
+          res[[column_index_preceding_level_combination_columns + i_col]][[i_row]] <- list(count = count_s, subjid = chosen)
+        }
+      }
+      keep_row_mask[[i_row]] <- keep_row
+    }
+    
+    if (isTRUE(remove_rows_under_min_percent)) {
+      res <- res[keep_row_mask, , drop = FALSE]
+    }
+    
+    return(res)
+  }
+  
+  hierarchy_events <- add_groups(hierarchy_events, group_var_levels_df, pop_df)
+  
+  # Sort `hierarchical_events` by descending subject count within hierarchy levels
+  sort_indices <- local({
+    # `sort_list` alternates cumulative counts and level names to break ties:
+    # -count_1, cat_1, -count_12, cat_2, -count_123, cat 3, -count_1234, cat 4
+    sort_list <- rep(list(NULL), 2L * length(hierarchy))
+    for (i in seq_along(hierarchy)) {
+      cumulative_group_count <- do.call(
+        stats::ave,
+        list(
+          x = hierarchy_events[[subjid_var]],
+          unname(hierarchy_events[hierarchy[seq_len(i)]]),  # grouping vars (passed through `...`)
+          FUN = function(x) length(unique(unlist(x)))
+        )
+      )
+      
+      sort_list[[2L * i - 1L]] <- -as.integer(cumulative_group_count)       # numerical descending
+      sort_list[[2L * i]] <- as.character(hierarchy_events[[hierarchy[i]]]) # alphabetical ascending # TODO: consider level order instead
+    }
+    return(do.call(order, sort_list))
+  })
+  hierarchy_events <- hierarchy_events[sort_indices, ]
+  row.names(hierarchy_events) <- NULL # information about the original order of rows is unimportant, so we drop it
+  
+  lvl <- length(hierarchy) - as.integer(rowSums(hierarchy_events[hierarchy] == EC$VAL$SPECIAL_CHAR))
+  
+  level_col_name <- paste0(EC$VAL$SPECIAL_CHAR, "lvl")
+  hierarchy_events[[level_col_name]] <- lvl
+  
+  # TODO: remove rank-related code, as it's only necessary for `sort_wider_formatter_events_table`
+  if (FALSE) {
+    rank_col_name <- paste0(EC$VAL$SPECIAL_CHAR, "rank")
+    hierarchy_events[[rank_col_name]] <- seq_len(nrow(hierarchy_events))
+  }
+ 
+  level_combinations_s <- do.call(paste, c(group_var_levels_df, sep = EC$VAL$SPECIAL_CHAR))
+  final_column_order <- c(hierarchy, level_col_name, 
+                          # rank_col_name,  # TODO: Remove
+                          level_combinations_s)
+  
+  hierarchy_events <- hierarchy_events[, final_column_order]
+  
+  return(hierarchy_events)
 }
 
 #' Provide hierarchy ordering based on descending counts and alphabetical values
@@ -1361,6 +1706,55 @@ hierarchical_count_table_ui <- function(id,
   )
 }
 
+compute_events_table_original <- function(
+  event_df, pop_df, hierarchy, group_vars, subjid_var, pop_flag_vars, event_group_var,
+  worst_event_group_vars, origin_date_var, censor_date_var, event_date_var, total,
+  total_group_val, event_group_total_val, compute_risk, any_event_text, min_percent,
+  remove_rows_under_min_percent
+  ) {
+  # NOTE: This function is a collection of calls to four other well-documented functions.
+  #       It serves two purposes:
+  #       - Temporary reference implementation for the on-going effort to reduce the time it takes to 
+  #         generate the final table.
+  #       - Actual implementation for the `table_kind`s still not covered through a faster path
+
+  events_table_raw <- compute_events_table(event_df = event_df,
+                                           pop_df = pop_df,
+                                           hierarchy = hierarchy,
+                                           group_vars = group_vars,
+                                           subjid_var = subjid_var,
+                                           pop_flag_vars = pop_flag_vars,
+                                           event_group_var = event_group_var,
+                                           worst_event_group_vars = worst_event_group_vars,
+                                           origin_date_var = origin_date_var,
+                                           censor_date_var = censor_date_var,
+                                           event_date_var = event_date_var,
+                                           total = total,
+                                           total_group_val = total_group_val,
+                                           event_group_total_val = event_group_total_val,
+                                           compute_risk = compute_risk,
+                                           any_event_text = any_event_text)
+  # Show warning when origin date is after non-missing censor date (bad data!)
+  shiny::validate(
+    shiny::need(
+      is.null(events_table_raw$meta$warning_message),
+      events_table_raw$meta$warning_message
+    )
+  )
+  
+  sorted_events_table <- compute_order_events_table(events_table_raw)
+  
+  t <- pivot_wide_format_events_table(
+    events_table_raw,
+    min_percent,
+    remove_rows_under_min_percent
+  )
+  
+  t <- sort_wider_formatter_events_table(t, sorted_events_table)
+  
+  return(t)
+}
+
 #' Server logic for the event count module
 #'
 #' @param id `[character(0)]`
@@ -1820,40 +2214,62 @@ hierarchical_count_table_server <- function(
       on.exit(p$close())
       p$set(message = "1) Processing data", value = 0.50)
 
-      events_table_raw <- compute_events_table(event_df = d,
-                                               pop_df = pd,
-                                               hierarchy = hierarchy,
-                                               group_vars = group_vars,
-                                               subjid_var = subjid_var,
-                                               pop_flag_vars = pop_flag_vars,
-                                               event_group_var = event_group_var,
-                                               worst_event_group_vars = worst_event_group_vars,
-                                               origin_date_var = origin_date_var,
-                                               censor_date_var = censor_date_var,
-                                               event_date_var = event_date_var,
-                                               total = total,
-                                               total_group_val = "Total",
-                                               event_group_total_val = event_group_total_val,
-                                               compute_risk = compute_risk,
-                                               any_event_text = any_event_text)
+      remove_rows_under_min_percent <- inputs[[EC$ID$REMOVE_ROWS_UNDER_MIN_PERCENT]]()
 
-      # Show warning when origin date is after non-missing censor date (bad data!)
-      shiny::validate(
-        shiny::need(
-          is.null(events_table_raw$meta$warning_message),
-          events_table_raw$meta$warning_message
+      table_kind <- compute_events_table_kind(event_group_var, compute_risk)
+      
+      t <- NULL
+      if (table_kind == "vanilla") {
+        t <- list(df = NULL, meta = NULL)
+        t[["meta"]] <- compute_events_table_metadata_for_all_table_kinds(
+          event_df = d,
+          pop_df = pd,
+          subjid_var = subjid_var,
+          hierarchy = hierarchy, 
+          group_vars = group_vars, 
+          pop_flag_vars = pop_flag_vars,
+          event_group_var = event_group_var,
+          worst_event_group_vars = worst_event_group_vars,
+          total = total,
+          event_group_total_val = event_group_total_val,
+          compute_risk = compute_risk,
+          min_percent = min_percent
         )
-      )
-
-      sorted_events_table <- compute_order_events_table(events_table_raw)
-
-      t <- pivot_wide_format_events_table(
-        events_table_raw,
-        min_percent,
-        inputs[[EC$ID$REMOVE_ROWS_UNDER_MIN_PERCENT]]()
-      ) |>
-        sort_wider_formatter_events_table(sorted_events_table)
-
+        
+        t[["df"]] <- compute_events_table_vanilla(
+          event_df = d,
+          pop_df = pd,
+          subjid_var = subjid_var,
+          hierarchy = hierarchy, 
+          group_vars = group_vars,
+          total = total,
+          min_percent = min_percent,
+          remove_rows_under_min_percent = remove_rows_under_min_percent
+        )
+      } else {
+        stopifnot(table_kind %in% c("event group", "time at risk")) # TODO: accelerate remaining table kinds
+        t <- compute_events_table_original(
+          event_df = d,
+          pop_df = pd,
+          hierarchy = hierarchy,
+          group_vars = group_vars,
+          subjid_var = subjid_var,
+          pop_flag_vars = pop_flag_vars,
+          event_group_var = event_group_var,
+          worst_event_group_vars = worst_event_group_vars,
+          origin_date_var = origin_date_var,
+          censor_date_var = censor_date_var,
+          event_date_var = event_date_var,
+          total = total,
+          total_group_val = "Total",
+          event_group_total_val = event_group_total_val,
+          compute_risk = compute_risk,
+          any_event_text = any_event_text,
+          min_percent = min_percent,
+          remove_rows_under_min_percent = remove_rows_under_min_percent
+        )
+      }
+            
       t
     })
 
