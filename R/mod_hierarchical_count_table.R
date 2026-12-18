@@ -2607,13 +2607,6 @@ if(cell){
         )
       })
 
-      sort_wide_format_event_table_to_HTML(
-        text_sink[["collect"]],
-        et,
-        var_labels,
-        on_cell_click
-      )
-
       if (et[["use_new_render_function"]]) {
         HTML_from_table(
           text_sink[["collect"]],
