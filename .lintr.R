@@ -9,6 +9,9 @@ linters <- lintr::modify_defaults(
   , pipe_continuation_linter = NULL           # wickham being overly prescriptive
   , trailing_blank_lines_linter = NULL        # natural extension of trailing_whitespace_linter, present on the template
   , return_linter = NULL                      # wickham being overly prescriptive
+  , assignment_linter = assignment_linter(    # defaults restricted to `<-` in lintr 3.4.0
+      operator = c('<-', '<<-', '->', '->>')  #  we won't type these by mistake
+    )
 )
 
 if(identical(Sys.getenv('CI'), "true")){

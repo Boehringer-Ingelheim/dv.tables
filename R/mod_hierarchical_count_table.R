@@ -1466,7 +1466,6 @@ sort_wide_format_event_table_to_HTML <- function(collect_es, d, var_labels, on_c
 #'
 #' @keywords internal
 HTML_from_table <- function(collect_es, d, var_labels, on_cell_click = NULL) {
-  debug_msg("[sort_wide_format_event_table_to_HTML/in] %s", dim_txt(d[["df"]]))
   checkmate::assert_data_frame(d[["df"]]) # DP
   checkmate::assert_list(d[["meta"]]) # DP
 
