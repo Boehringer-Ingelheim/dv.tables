@@ -1450,6 +1450,294 @@ sort_wide_format_event_table_to_HTML <- function(collect_es, d, var_labels, on_c
   return(NULL)
 }
 
+#' Render HTML table into colector object
+#'
+#' @param collect_es `function`
+#' Sink function for HTML substrings
+#'
+#' @param d `list`
+#' A list returned from `sort_wider_formatter_events_table()` containing the sorted wide-format event data and metadata. # TODO: correct
+#'
+#' @param var_labels `list`
+#' A list of variable labels indexed by variable names.
+#'
+#' @param on_cell_click `character(0)`
+#' A JavaScript callback function to be executed when a table cell is clicked. Default is `NULL`.
+#'
+#' @keywords internal
+HTML_from_table <- function(collect_es, d, var_labels, on_cell_click = NULL) {
+  debug_msg("[sort_wide_format_event_table_to_HTML/in] %s", dim_txt(d[["df"]]))
+  checkmate::assert_data_frame(d[["df"]]) # DP
+  checkmate::assert_list(d[["meta"]]) # DP
+
+  hierarchy <- d[["meta"]][["hierarchy"]]
+  group_vars <- d[["meta"]][["group_vars"]]
+  pop_flag_vars <- d[["meta"]][["pop_flag_vars"]]
+  event_group_var <- d[["meta"]][["event_group_var"]]
+  event_group_vals <- d[["meta"]][["event_group_vals"]]
+  worst_event_group <- d[["meta"]][["worst_event_group"]]
+  total_group_val <- d[["meta"]][["total_group_val"]]
+  denom_df <- d[["meta"]][["denom_df"]]
+  table_type <- d[["meta"]][["table_type"]]
+  min_percent <- d[["meta"]][["min_percent"]]
+  any_event_text <- d[["meta"]][["any_event_text"]]
+  df <- d[["df"]]
+
+  # NOTE: `mod_hierarchical_count_table` is actually three different table kinds under a trench coat
+  #       Look for references to `table_kind` to see how they differ.
+  # TODO: Consider splitting the logic cleanly under the API layer
+  table_kind <- "vanilla"
+  if (length(event_group_vals) > 0) table_kind <- "event group"
+  if (table_type == "time_at_risk") table_kind <- "time at risk"
+  
+  # IMPORTANT NOTE:
+  # `collect_es(es_string)` assumes its argument is either:
+  # - an HTML-safe _e_scaped _s_tring (if it is derived from app-creator-provided or data-dependent strings), or
+  # - HTML/javascript strings provided by the module and checked during development.
+  # Please, prefix escaped strings with `es_` to make correct use trivial to inpect.
+  # See #es_example1 and #es_example2 below.
+  # For more information, refer to https://www.joelonsoftware.com/2005/05/11/making-wrong-code-look-wrong/
+  
+  collect_es("<div>") # NOTE(#es_example1): This is an intentional HTML entity that we want to include as-is
+  { # nolint
+    collect_es("<p>")
+    { # nolint
+      es_title <- htmltools::htmlEscape({ # NOTE(#es_example2): Escaped because it includes the data-dependent `var_labels`
+        mod_group_vars <- setdiff(group_vars, ".pop_group")
+        title <- sprintf(
+          "Event count by %s%s%s%s%s",
+          paste(unlist(var_labels[hierarchy], use.names = FALSE), collapse = ", "),
+          ifelse(length(mod_group_vars) == 0L, "",
+                 paste("; group by", paste(unlist(var_labels[mod_group_vars], use.names = FALSE), collapse = ", "))),
+          ifelse(length(pop_flag_vars) == 0L, "",
+                 paste("; flag by", paste(unlist(var_labels[pop_flag_vars], use.names = FALSE), collapse = ", "))),
+          ifelse(length(event_group_var) == 0L, "",
+                 paste(paste0("; event group by",
+                              ifelse(worst_event_group, " (worst)", "")),
+                       paste(unlist(var_labels[event_group_var], use.names = FALSE), collapse = ", "))),
+          ifelse(min_percent == 0, "",
+                 sprintf("; minimum %.2f%%", min_percent))
+        )
+        
+        title
+      })
+      collect_es(es_title)
+    }
+    collect_es("</p>")
+    
+    es_on_click_string_can_be_null <- sprintf(' onclick="%s"', on_cell_click)
+    collect_es(paste0('<table class="table event-count"', es_on_click_string_can_be_null, "><tbody>"))
+    { # nolint
+      hier_lvl_col <- paste0(EC$VAL$SPECIAL_CHAR, "lvl")
+      
+      # header format strings
+      thc_entry_fmt <- '<th class="text-center">%s</th>'
+      thc_vertical_align_bottom_fmt <- '<th class="text-center" style="vertical-align: bottom;">%s</th>'
+      thc_colspan_fmt <- '<th class="text-center short-border" colspan="%d">%s</th>'
+      non_breaking_space <- "\u00A0"
+      n_suffix_fmt <- paste0("(N", non_breaking_space, "=", non_breaking_space, "%s", ")")
+      
+      df_names <- names(df)
+      internal_columns <- df_names[startsWith(df_names, EC$VAL$SPECIAL_CHAR)]
+      data_columns <- df_names[!df_names %in% c(hierarchy, internal_columns)]
+      es_data_columns <- htmltools::htmlEscape(data_columns)
+
+      event_group_names <- names(df[[data_columns[[1]]]][[1]]) # assumes event groups repeat on all columns
+      es_event_group_names <- htmltools::htmlEscape(event_group_names)
+
+      # precompute constants that are independent from data
+      es_total_group_val <- htmltools::htmlEscape(total_group_val)
+      
+      # render collapse icon once and paste it where necessary (see also: #manual_shiny_icon)
+      es_active_collapse_control <- paste0(as.character(shiny::icon("table", onclick = "ec_collapse(this)")), " ")
+      
+      es_ec_val_special_char <- EC$VAL$SPECIAL_CHAR
+      es_ec_val_total <- EC$VAL$TOTAL
+      data_cell_fmt <- '<td column="%s">%s</td>' # TODO: Consider a numerical column id. Column labels repeat for each cell and can be long
+      subcols_of_interest_mask <- local({
+        res <- logical(0)
+        if (nrow(df) && length(data_columns)) {
+          all_columns <- names(df[[data_columns[[1]]]][[1]])
+          res <- (all_columns != "subjid")
+        }
+        return(res)
+      })
+
+      es_time_at_risk_subheader_pieces <- c(
+        "n (%)",
+        paste0("Time", non_breaking_space, "at", non_breaking_space, "risk<br>(pt-yrs)"),
+        "Rate/100<br>pt-yrs"
+      )
+      es_time_at_risk_subheader <- paste(sprintf(thc_vertical_align_bottom_fmt, es_time_at_risk_subheader_pieces), collapse = "")
+      
+      # Prepare denominator look-up
+      n_denominator <- denom_df[[".N"]]
+      names(n_denominator) <- denom_df[[".lookup"]]
+      
+      es_entry_header <- "<span></span>"
+      
+      es_split_data_columns <- strsplit(es_data_columns, split = es_ec_val_special_char, fixed = TRUE)
+     
+      n_subcols_per_col <- NULL
+      calculated_colspan <- NULL
+      if (table_kind == "time at risk") {
+        n_subcols_per_col <- 3
+        calculated_colspan <- 3
+      } else if (table_kind == "event group") {
+        n_subcols_per_col <- length(event_group_vals)
+        calculated_colspan <- length(event_group_vals)
+      } else { # table_kind is "vanilla"
+        n_subcols_per_col <- 1
+        calculated_colspan <- NULL
+      }
+      
+      for (head_i in seq_along(group_vars)) {
+        collect_es("<tr>")
+        collect_es(sprintf(thc_entry_fmt, es_entry_header))
+        
+        if (head_i != length(group_vars)) {
+          es_level_path <- character(length(es_split_data_columns))
+          for (i in seq_along(es_split_data_columns)) {
+            es_parts <- es_split_data_columns[[i]]
+            es_level_path[[i]] <- paste(es_parts[1:head_i], collapse = es_ec_val_special_char)
+          }
+          
+          es_rle_level_path <- rle(es_level_path)
+          es_rle_values <- es_rle_level_path[["values"]]
+          es_extracted_headers <- sub(paste0(".*", es_ec_val_special_char), "", es_rle_values)
+          es_extracted_headers[es_extracted_headers == es_ec_val_total] <- es_total_group_val
+          
+          es_data_headers <- paste0("<span>", es_extracted_headers, "</span>")
+          for (i in seq_along(es_data_headers)) {
+            es_data_header <- es_data_headers[[i]]
+            len <- es_rle_level_path[["lengths"]][[i]]
+            es_col <- sprintf(thc_colspan_fmt, len * n_subcols_per_col, es_data_header)
+            collect_es(es_col)
+          }
+        } else {
+          es_extracted_headers <- sub(paste0(".*", es_ec_val_special_char), "", es_data_columns)
+          es_extracted_headers[es_extracted_headers == es_ec_val_total] <- es_total_group_val
+          
+          n_suffixes <- sprintf(n_suffix_fmt, n_denominator[data_columns])
+          es_data_headers <- vector("list", length = length(es_extracted_headers))
+          for (i in seq_along(es_extracted_headers)) {
+            es_data_headers[[i]] <- sprintf("<span>%s<br/>%s</span>", es_extracted_headers[[i]], n_suffixes[[i]])
+          }
+          
+          for (i in seq_along(es_data_headers)) {
+            es_col <- NULL
+            if (is.null(calculated_colspan)) es_col <- sprintf(thc_vertical_align_bottom_fmt, es_data_headers[[i]])
+            else es_col <- sprintf(thc_colspan_fmt, calculated_colspan, es_data_headers[[i]])
+            collect_es(es_col)
+          }
+          
+        }
+        
+        collect_es("</tr>")
+      }
+      
+      # subheaders 
+      if (table_kind == "time at risk") {
+        collect_es("<tr>")
+        collect_es(sprintf(thc_entry_fmt, "<span></span>"))
+        collect_es(paste(rep(es_time_at_risk_subheader, length(data_columns)), collapse = ""))
+        collect_es("</tr>")
+      } else if (table_kind == "event group") {
+        collect_es("<tr>")
+        collect_es(sprintf(thc_entry_fmt, "<span></span>"))
+        thc_vertical_align_bottom_span_fmt <- sprintf(thc_vertical_align_bottom_fmt, "<span>%s</span>")
+        es_event_group_vals <- htmltools::htmlEscape(event_group_vals)
+        es_header_for_one_col <- sprintf(thc_vertical_align_bottom_span_fmt, es_event_group_vals)
+        es_header_for_all_cols <- paste(rep(es_header_for_one_col, length(data_columns)), collapse = "")
+        collect_es(es_header_for_all_cols)
+        collect_es("</tr>")
+      } else { # table_kind is "vanilla"
+        # no subheader
+      }
+      
+      es_df_entry_name_col <- htmltools::htmlEscape({
+        n_rows <- nrow(df)
+        res <- vector("character", n_rows)
+        for (i in 1:n_rows) {
+          current_lvl_index <- df[[hier_lvl_col]][[i]]
+          if (current_lvl_index == 0) {
+            res[i] <- any_event_text # TODO: es_
+          } else {
+            curr_lvl_name <- hierarchy[[current_lvl_index]]
+            res[i] <- as.character(df[[curr_lvl_name]][[i]])
+          }
+        }
+        res
+      })
+      
+      hierarchy_length <- length(hierarchy)
+      
+      # table body
+      t0 <- Sys.time()
+      for (r in seq_len(nrow(df))) {
+        curr_hier_lvl <- df[[hier_lvl_col]][[r]]
+        
+        indent <- curr_hier_lvl
+        es_data_cell_classes <- sprintf("indent-%d", indent)
+        
+        if (indent != 0L && curr_hier_lvl < hierarchy_length) {
+          es_data_cell_classes <- paste(es_data_cell_classes, "bg-gray")
+        }
+        
+        collect_es(sprintf('<tr row-id="%d" class="%s" indent="%d">', r, es_data_cell_classes, indent))
+        { # nolint
+          es_collapse_control <- ""
+          if (curr_hier_lvl < hierarchy_length) es_collapse_control <- es_active_collapse_control
+
+          es_entry_cell <- sprintf('<td><span class="truncate" title="%s">%s%s</span></td>',
+                                   es_df_entry_name_col[[r]], es_collapse_control, es_df_entry_name_col[[r]])
+          collect_es(es_entry_cell)
+
+          if (table_kind == "time at risk") {
+            # NOTE(miguel): The nested structure under df[[data_col]][[r]] slows us down.
+            #               It's a list and it would be nice if it was a character vector instead, but the "subjid" column 
+            #               (which we don't care about here) is a character vector and forces the container to be a list 
+            #               (see #ieghei)
+            for (data_col_idx in seq_along(data_columns)) {
+              data_col <- data_columns[[data_col_idx]]
+              es_data_col <- es_data_columns[[data_col_idx]]
+              all_cols <- paste(sprintf(data_cell_fmt, es_data_col, df[[data_col]][[r]][subcols_of_interest_mask]),
+                                collapse = "")
+              collect_es(all_cols)
+            }
+          } else if (table_kind == "event group") {
+            for (data_col_idx in seq_along(data_columns)) {
+              data_col <- data_columns[[data_col_idx]]
+              es_data_col <- es_data_columns[[data_col_idx]]
+              event_group_list <- df[[data_col]][[r]]
+              for (name_idx in seq_along(event_group_names)) {
+                event_group_name <- event_group_names[[name_idx]]
+                event_group <- event_group_list[[event_group_name]]
+                es_event_group_name <- es_event_group_names[[name_idx]]
+                # TODO: `es_column` is expensive to compute and balloons the size of the generated HTML. Use an integer col_id instead
+                es_column <- paste0(es_data_col, es_ec_val_special_char, es_event_group_name) # Use special char as separator between column levels
+                collect_es(sprintf(data_cell_fmt, es_column, event_group[["count"]]))
+              }
+            }
+          } else { # table_kind is "vanilla"
+            for (data_col_idx in seq_along(data_columns)) {
+              data_col <- data_columns[[data_col_idx]]
+              es_data_col <- es_data_columns[[data_col_idx]]
+              col <- df[[data_col]][[r]]
+              collect_es(sprintf(data_cell_fmt, es_data_col, col[["count"]]))
+            }
+          }
+        }
+        collect_es("</tr>")
+      }
+    } 
+    collect_es("</tbody></table>")
+  }
+  collect_es("</div>")
+  
+  return(NULL)
+}
+
 #' Derive SMQ and UDAEC hierarchy variables
 #'
 #' @param base_data `data.frame`
@@ -2220,7 +2508,7 @@ hierarchical_count_table_server <- function(
       
       t <- NULL
       if (table_kind == "vanilla") {
-        t <- list(df = NULL, meta = NULL)
+        t <- list(df = NULL, meta = NULL, use_new_render_function = TRUE)
         t[["meta"]] <- compute_events_table_metadata_for_all_table_kinds(
           event_df = d,
           pop_df = pd,
@@ -2268,6 +2556,7 @@ hierarchical_count_table_server <- function(
           min_percent = min_percent,
           remove_rows_under_min_percent = remove_rows_under_min_percent
         )
+        t[["use_new_render_function"]] <- FALSE
       }
             
       t
@@ -2325,6 +2614,22 @@ if(cell){
         var_labels,
         on_cell_click
       )
+
+      if (et[["use_new_render_function"]]) {
+        HTML_from_table(
+          text_sink[["collect"]],
+          et,
+          var_labels,
+          on_cell_click
+        )
+      } else {
+        sort_wide_format_event_table_to_HTML(
+          text_sink[["collect"]],
+          et,
+          var_labels,
+          on_cell_click
+        )
+      }
 
       text_sink[["collect"]](render_completion_callback)
 

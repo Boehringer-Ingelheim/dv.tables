@@ -2,20 +2,6 @@ test_that("Reimplementation of basic hierarchical count table matches original b
   vdoc[["add_spec"]](c(specs$hierarchical_count_table$event_count)), {
   # NOTE: This test ignores the "event group" and the "time at risk" table variants
 
-  drop_accidental_hierarchical_count_table_format_details <- function(t) {
-    # Main output table doesn't have to be a tibble
-    t[["df"]] <- as.data.frame(t[["df"]])
-    # Denominator table can be a plain data.frame too
-    t[["meta"]][["denom_df"]] <- as.data.frame(t[["meta"]][["denom_df"]])
-    # Rank column is a temporary help for table sorting, but it's unused after that
-    t[["df"]][[paste0(EC$VAL$SPECIAL_CHAR, "rank")]] <- NULL
-    # Hierarchy columns are factors, but matching their integer encoding is tricky and the HTML output only cares about 
-    # the string content.
-    for (h_var in hierarchy) t[["df"]][[h_var]] <- as.character(t[["df"]][[h_var]])
-    
-    return(t)
-  }
-    
   # fixed parameters
   event_list <- list()
   event_list[["subj"]] <- factor(c("1", "1", "1", "1", "2", "2", "2", "3"))
@@ -28,6 +14,9 @@ test_that("Reimplementation of basic hierarchical count table matches original b
   pop_list[["group1"]] <- factor(c("GA", "GB", "GC", "GC"))
   pop_list[["group2"]] <- factor(c("GA1", "GB1", "GC1", "GC2"))
   pop_df <- as.data.frame(pop_list)
+  
+  var_labels <- list(subj = "Unique Subject Identifier", lvl1 = "Level 1",  lvl2 = "Level 2", 
+                     group1 = "Group 1",  group2 = "Group 2")
   
   subjid_var <- "subj"
 
@@ -59,7 +48,7 @@ test_that("Reimplementation of basic hierarchical count table matches original b
     min_percent <- parameters[["min_percent"]][[i_row]]
     remove_rows_under_min_percent <- parameters[["remove_rows_under_min_percent"]][[i_row]]
     
-    t1 <- local({
+    output_original <- local({
       t <- compute_events_table_original(
         event_df = event_df,
         pop_df = pop_df,
@@ -74,11 +63,15 @@ test_that("Reimplementation of basic hierarchical count table matches original b
         origin_date_var = NULL, censor_date_var = NULL, event_date_var = NULL, total_group_val = "Total", 
         event_group_total_val = NULL, compute_risk = FALSE, any_event_text = "Participants with any event"
       )
-      t <- drop_accidental_hierarchical_count_table_format_details(t)
-      return(t)
+      
+      text_sink <- create_text_sink()
+      sort_wide_format_event_table_to_HTML(text_sink[["collect"]], t, var_labels)
+      rendered_output <- text_sink[["output"]]()
+      
+      return(rendered_output)
     })
     
-    t2 <- local({
+    output_vanilla <- local({
       t <- list(df = NULL, meta = NULL)
       t[["meta"]] <- compute_events_table_metadata_for_all_table_kinds(
         event_df = event_df,
@@ -106,9 +99,14 @@ test_that("Reimplementation of basic hierarchical count table matches original b
         min_percent = min_percent,
         remove_rows_under_min_percent = remove_rows_under_min_percent
       )
-      return(t)
+      
+      text_sink <- create_text_sink()
+      HTML_from_table(text_sink[["collect"]], t, var_labels)
+      rendered_output <- text_sink[["output"]]()
+      
+      return(rendered_output)
     })
     
-    testthat::expect_identical(t1, t2)
+    testthat::expect_identical(output_original, output_vanilla)
   }
 })
